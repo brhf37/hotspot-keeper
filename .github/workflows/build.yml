@@ -1,0 +1,434 @@
+name: Build HotspotKeeper APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Android Project and Compile APK
+        run: |
+          mkdir -p app/src/main/java/com/zebra/hotspotkeeper
+          mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/res/values
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "HotspotKeeper"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.3.0' apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.zebra.hotspotkeeper'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.zebra.hotspotkeeper"
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          dependencies {
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/strings.xml
+          <resources>
+              <string name="app_name">HotspotKeeper</string>
+              <string name="acc_desc">Hotspot Otomatik Acici</string>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"
+              android:description="@string/acc_desc"
+              android:notificationTimeout="100"
+              android:packageNames="com.android.settings" />
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:tools="http://schemas.android.com/tools">
+
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+              <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+              <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
+              <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+              <application
+                  android:label="@string/app_name">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".HotspotService"
+                      android:enabled="true"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse" />
+
+                  <service
+                      android:name=".HotspotAccessibilityService"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+
+                  <receiver
+                      android:name=".BootReceiver"
+                      android:enabled="true"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                          <action android:name="android.net.wifi.WIFI_AP_STATE_CHANGED" />
+                      </intent-filter>
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/zebra/hotspotkeeper/MainActivity.java
+          package com.zebra.hotspotkeeper;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Build;
+          import android.os.Bundle;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  HotspotService.configureSystemSettings(this);
+                  Intent serviceIntent = new Intent(this, HotspotService.class);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      startForegroundService(serviceIntent);
+                  } else {
+                      startService(serviceIntent);
+                  }
+                  finish();
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/zebra/hotspotkeeper/BootReceiver.java
+          package com.zebra.hotspotkeeper;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.os.Build;
+
+          public class BootReceiver extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context context, Intent intent) {
+                  HotspotService.configureSystemSettings(context);
+                  Intent serviceIntent = new Intent(context, HotspotService.class);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      context.startForegroundService(serviceIntent);
+                  } else {
+                      context.startService(serviceIntent);
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/zebra/hotspotkeeper/HotspotService.java
+          package com.zebra.hotspotkeeper;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.content.BroadcastReceiver;
+          import android.content.ComponentName;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.net.wifi.WifiManager;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.provider.Settings;
+          import java.lang.reflect.Method;
+
+          public class HotspotService extends Service {
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private static long lastTriggerTime = 0;
+
+              private final BroadcastReceiver apReceiver = new BroadcastReceiver() {
+                  @Override
+                  public void onReceive(Context context, Intent intent) {
+                      int state = intent.getIntExtra("wifi_state", 0);
+                      if (state == 11) { // WIFI_AP_STATE_DISABLED
+                          handler.postDelayed(() -> checkAndEnableHotspot(context), 1500);
+                      }
+                  }
+              };
+
+              private final Runnable watchdogRunnable = new Runnable() {
+                  @Override
+                  public void run() {
+                      checkAndEnableHotspot(HotspotService.this);
+                      handler.postDelayed(this, 20000);
+                  }
+              };
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  startForegroundWithNotification();
+                  configureSystemSettings(this);
+                  registerReceiver(apReceiver, new IntentFilter("android.net.wifi.WIFI_AP_STATE_CHANGED"));
+                  handler.post(watchdogRunnable);
+              }
+
+              public static void configureSystemSettings(Context context) {
+                  try {
+                      Settings.Global.putInt(context.getContentResolver(), "soft_ap_timeout_enabled", 0);
+                      Settings.Global.putInt(context.getContentResolver(), "wifi_ap_timeout_enabled", 0);
+                  } catch (Exception ignored) {}
+
+                  try {
+                      String svc = "com.zebra.hotspotkeeper/com.zebra.hotspotkeeper.HotspotAccessibilityService";
+                      String current = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+                      if (current == null || !current.contains(svc)) {
+                          String updated = (current == null || current.isEmpty()) ? svc : current + ":" + svc;
+                          Settings.Secure.putString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated);
+                      }
+                      Settings.Secure.putInt(context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 1);
+                  } catch (Exception ignored) {}
+              }
+
+              public static boolean isHotspotOn(Context context) {
+                  try {
+                      WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                      Method method = wm.getClass().getDeclaredMethod("isWifiApEnabled");
+                      method.setAccessible(true);
+                      return Boolean.TRUE.equals(method.invoke(wm));
+                  } catch (Exception e) {
+                      return false;
+                  }
+              }
+
+              public static void checkAndEnableHotspot(Context context) {
+                  configureSystemSettings(context);
+                  if (isHotspotOn(context)) {
+                      HotspotAccessibilityService.shouldClickHotspot = false;
+                      return;
+                  }
+                  long now = System.currentTimeMillis();
+                  if (now - lastTriggerTime < 8000) return;
+                  lastTriggerTime = now;
+
+                  HotspotAccessibilityService.shouldClickHotspot = true;
+                  try {
+                      Intent intent = new Intent(Intent.ACTION_MAIN);
+                      intent.setComponent(new ComponentName("com.android.settings", "com.android.settings.Settings$WifiTetherSettingsActivity"));
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                      context.startActivity(intent);
+                  } catch (Exception e) {
+                      try {
+                          Intent fallback = new Intent(Intent.ACTION_MAIN);
+                          fallback.setComponent(new ComponentName("com.android.settings", "com.android.settings.TetherSettings"));
+                          fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                          context.startActivity(fallback);
+                      } catch (Exception ignored) {}
+                  }
+              }
+
+              private void startForegroundWithNotification() {
+                  String channelId = "hotspot_keeper_channel";
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationChannel channel = new NotificationChannel(
+                              channelId, "Hotspot Keeper", NotificationManager.IMPORTANCE_LOW);
+                      NotificationManager nm = getSystemService(NotificationManager.class);
+                      if (nm != null) nm.createNotificationChannel(channel);
+                      Notification notification = new Notification.Builder(this, channelId)
+                              .setContentTitle("Hotspot Koruyucu Aktif")
+                              .setContentText("Wi-Fi Hotspot acik tutuluyor")
+                              .setSmallIcon(android.R.drawable.ic_dialog_info)
+                              .build();
+                      startForeground(1, notification);
+                  }
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  checkAndEnableHotspot(this);
+                  return START_STICKY;
+              }
+
+              @Override
+              public void onDestroy() {
+                  handler.removeCallbacks(watchdogRunnable);
+                  try { unregisterReceiver(apReceiver); } catch (Exception ignored) {}
+                  super.onDestroy();
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/zebra/hotspotkeeper/HotspotAccessibilityService.java
+          package com.zebra.hotspotkeeper;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import java.util.List;
+
+          public class HotspotAccessibilityService extends AccessibilityService {
+              public static volatile boolean shouldClickHotspot = false;
+              private long lastClickTime = 0;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+
+              @Override
+              public void onAccessibilityEvent(AccessibilityEvent event) {
+                  if (!shouldClickHotspot) return;
+
+                  if (HotspotService.isHotspotOn(this)) {
+                      shouldClickHotspot = false;
+                      performGlobalAction(GLOBAL_ACTION_HOME);
+                      return;
+                  }
+
+                  long now = System.currentTimeMillis();
+                  if (now - lastClickTime < 2500) return;
+
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null) return;
+
+                  // Eger ust menude (TetherSettings) isek once Wi-Fi hotspot satirina gir
+                  if (clickFirstSwitchIfOff(root)) {
+                      lastClickTime = now;
+                      shouldClickHotspot = false;
+                      handler.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_HOME), 800);
+                  } else {
+                      clickNodeByText(root, "Wi-Fi hotspot");
+                      clickNodeByText(root, "Kablosuz ortak");
+                  }
+              }
+
+              private boolean clickFirstSwitchIfOff(AccessibilityNodeInfo node) {
+                  if (node == null) return false;
+                  CharSequence cls = node.getClassName();
+                  if (cls != null && (cls.toString().contains("Switch") || cls.toString().contains("CompoundButton"))) {
+                      if (!node.isChecked() && node.isEnabled()) {
+                          if (node.isClickable()) {
+                              node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                              return true;
+                          }
+                          AccessibilityNodeInfo parent = node.getParent();
+                          while (parent != null) {
+                              if (parent.isClickable()) {
+                                  parent.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                  return true;
+                              }
+                              parent = parent.getParent();
+                          }
+                      }
+                  }
+                  for (int i = 0; i < node.getChildCount(); i++) {
+                      if (clickFirstSwitchIfOff(node.getChild(i))) return true;
+                  }
+                  return false;
+              }
+
+              private void clickNodeByText(AccessibilityNodeInfo root, String text) {
+                  List<AccessibilityNodeInfo> list = root.findAccessibilityNodeInfosByText(text);
+                  if (list != null) {
+                      for (AccessibilityNodeInfo node : list) {
+                          AccessibilityNodeInfo current = node;
+                          while (current != null) {
+                              if (current.isClickable()) {
+                                  current.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                  return;
+                              }
+                              current = current.getParent();
+                          }
+                      }
+                  }
+              }
+
+              @Override
+              public void onInterrupt() {}
+          }
+          EOF
+
+          gradle assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk HotspotKeeper.apk
+
+      - name: Upload Compiled APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: HotspotKeeper-APK
+          path: HotspotKeeper.apk
